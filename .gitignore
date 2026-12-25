@@ -1,0 +1,16 @@
+# Build output
+build/
+*.o
+*.obj
+*.dSYM/
+
+# Zig
+.zig-cache/
+zig-out/
+zig-cache/
+
+# Odin
+*.bin
+
+# macOS
+.DS_Store

@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 630" role="img" aria-labelledby="title desc">
+  <title id="title">Four ways to send items to one consumer</title>
+  <desc id="desc">With a full queue, producers can sleep or keep retrying the lock. With a shared counter they compete to reserve each slot. With private queues each producer writes independently and the consumer visits each queue in turn.</desc>
+  <style>
+    text { text-anchor:start; font: 600 21px Arial,sans-serif; fill:#192e43 }
+    .note { font: 18px Arial,sans-serif; fill:#425770 }
+    .label { font-size:16px; text-anchor:middle }
+    .track { stroke:#bfcedf; stroke-width:3; fill:none }
+    .item { fill:#3264ad }
+    .waiting { fill:#a94b12 }
+    .reader { fill:#08786e }
+    @media (prefers-reduced-motion:no-preference) {
+      .sleep { animation:sleep 4s infinite }
+      .retry { animation:retry .9s infinite alternate }
+      .race { animation:race 3s infinite }
+      .claim { animation:claim 3s infinite }
+      .write { animation:write 3s infinite }
+      .read { animation:read 4s steps(1) infinite }
+      @keyframes sleep { 0%,65%,100% {opacity:1} 78%,90% {opacity:.25} }
+      @keyframes retry { from {transform:translateX(0)} to {transform:translateX(58px)} }
+      @keyframes race { 0%,70%,100% {transform:translateX(0)} 30%,42% {transform:translateX(58px)} }
+      @keyframes claim {
+        0% {transform:translate(0,0);opacity:1}
+        30% {transform:translate(58px,0);opacity:1}
+        58% {transform:translate(140px,14px);opacity:1}
+        83% {transform:translate(222px,14px);opacity:1}
+        88% {transform:translate(222px,14px);opacity:0}
+        89% {transform:translate(0,0);opacity:0}
+        100% {transform:translate(0,0);opacity:1}
+      }
+      @keyframes write {
+        0%,10% {transform:translateX(0);opacity:1}
+        70% {transform:translateX(200px);opacity:1}
+        78% {transform:translateX(200px);opacity:0}
+        79% {transform:translateX(0);opacity:0}
+        100% {transform:translateX(0);opacity:1}
+      }
+      @keyframes read { 0% {transform:translateY(0)} 25% {transform:translateY(28px)} 50% {transform:translateY(56px)} 75% {transform:translateY(84px)} }
+    }
+  </style>
+  <defs>
+    <circle id="dot" r="8"/>
+    <g id="sources">
+      <use href="#dot" y="-42"/><use href="#dot" y="-14"/>
+      <use href="#dot" y="14"/><use href="#dot" y="42"/>
+    </g>
+    <g id="sink">
+      <rect x="709" y="-19" width="38" height="38" rx="10" class="reader"/>
+      <path d="M718 0l7 7 12-14" stroke="white" fill="none" stroke-width="3"/>
+    </g>
+    <g id="shared">
+      <path class="track" d="M360-42H418L500 0H709M360-14H418L500 0M360 14H418L500 0M360 42H418L500 0"/>
+      <rect x="568" y="-18" width="104" height="36" rx="10" fill="#dce5ef"/>
+      <use href="#sink"/>
+    </g>
+    <g id="full">
+      <use href="#shared"/>
+      <g class="item">
+        <use href="#dot" x="582"/><use href="#dot" x="607"/>
+        <use href="#dot" x="632"/><use href="#dot" x="657"/>
+      </g>
+      <rect x="456" y="-19" width="88" height="38" rx="10" fill="#fae3cb"/>
+      <text x="500" y="6" class="label">Lock</text>
+      <text class="label" x="620" y="42">Full</text>
+    </g>
+    <g id="lane">
+      <path class="track" d="M360 0H670"/>
+      <rect x="544" y="-11" width="128" height="22" rx="8" fill="#dce5ef"/>
+      <use href="#dot" x="649" class="item"/><use href="#dot" x="619" class="item"/>
+    </g>
+  </defs>
+  <rect width="800" height="630" rx="22" fill="#f3f6fa"/>
+  <text x="28" y="42" style="font-size:26px">Queue designs</text>
+  <text class="label" x="360" y="42">Producers</text>
+  <text class="label" x="620" y="42">Queue</text>
+  <text class="label" x="728" y="42">Consumer</text>
+  <path d="M28 64H772M28 202H772M28 340H772M28 478H772" stroke="#cfdae6"/>
+  <g transform="translate(0 133)">
+    <text x="28" y="-26">Blocking queue</text>
+    <text class="note" x="28" y="6">When full, producers sleep</text>
+    <text class="note" x="28" y="31">until the consumer signals.</text>
+    <use href="#full"/>
+    <g class="sleep waiting">
+      <use href="#sources" x="360" style="fill:#a94b12"/>
+      <path d="M386-50v16m7-16v16m-7 12v16m7-16v16m-7 12v16m7-16v16m-7 12v16m7-16v16" stroke="#a94b12" stroke-width="4"/>
+    </g>
+  </g>
+  <g transform="translate(0 271)">
+    <text x="28" y="-26">Retry on full</text>
+    <text class="note" x="28" y="6">Producers release the lock</text>
+    <text class="note" x="28" y="31">and try again right away.</text>
+    <use href="#full"/>
+    <g class="waiting">
+      <use href="#dot" x="360" y="-42" class="retry"/>
+      <use href="#dot" x="360" y="-14" class="retry" style="animation-delay:-.4s"/>
+      <use href="#dot" x="360" y="14" class="retry" style="animation-delay:-.8s"/>
+      <use href="#dot" x="360" y="42" class="retry" style="animation-delay:-1.2s"/>
+    </g>
+  </g>
+  <g transform="translate(0 409)">
+    <text x="28" y="-26">Shared counter</text>
+    <text class="note" x="28" y="6">One producer claims the</text>
+    <text class="note" x="28" y="31">next slot. The others retry.</text>
+    <use href="#shared"/>
+    <rect x="455" y="-19" width="90" height="38" rx="10" fill="#dae7ff"/>
+    <text class="label" x="500" y="6">+1</text>
+    <text x="500" y="42" class="label">Counter</text>
+    <g class="item">
+      <use href="#dot" x="607"/><use href="#dot" x="632"/><use href="#dot" x="657"/>
+      <use href="#dot" x="360" y="-14" class="claim"/>
+    </g>
+    <g class="race waiting">
+      <use href="#dot" x="360" y="-42"/><use href="#dot" x="360" y="14"/><use href="#dot" x="360" y="42"/>
+    </g>
+  </g>
+  <g transform="translate(0 553)">
+    <text x="28" y="-26">Private queues</text>
+    <text class="note" x="28" y="6">Each producer writes to its</text>
+    <text class="note" x="28" y="31">own queue. One consumer</text>
+    <text class="note" x="28" y="56">reads them in turn.</text>
+    <use href="#lane" y="-42"/><use href="#lane" y="-14"/><use href="#lane" y="14"/><use href="#lane" y="42"/>
+    <use href="#sources" x="360" class="write item"/>
+    <g class="read"><path d="M674-42H728" fill="none" stroke="#08786e" stroke-width="3"/></g>
+    <path d="M728-42V42" stroke="#08786e" stroke-width="3"/>
+    <use href="#sink"/>
+  </g>
+</svg>

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 550" role="img" aria-labelledby="title desc" font-family="Arial,sans-serif">
+<title id="title">Batch throughput by queue design</title>
+<desc id="desc">All bars use a scale of zero to 150 million items per second. Each pair shows Odin followed by Zig.</desc>
+
+<rect x="0" y="0" width="640" height="550" rx="20" fill="#f3f6fa"/>
+<text x="24" y="38" text-anchor="start" font-size="25" fill="#192e43" font-weight="600">Batch throughput by queue design</text>
+<text x="24" y="69" text-anchor="start" font-size="18" fill="#425770" font-weight="400">Millions of items per second  ·  Mean of 20 runs</text>
+<text x="24" y="108" text-anchor="start" font-size="20" fill="#192e43" font-weight="600">Blocking queue</text>
+<text x="24" y="134" text-anchor="start" font-size="17" fill="#3264ad" font-weight="600">Odin</text>
+<rect x="84" y="118" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="118" width="88.53" height="18" rx="3" fill="#3264ad"/>
+<text x="612" y="134" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">29.51</text>
+<text x="24" y="160" text-anchor="start" font-size="17" fill="#08786e" font-weight="600">Zig</text>
+<rect x="84" y="144" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="144" width="63.09" height="18" rx="3" fill="#08786e"/>
+<text x="612" y="160" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">21.03</text>
+<text x="24" y="199" text-anchor="start" font-size="20" fill="#192e43" font-weight="600">Retry on full</text>
+<text x="24" y="225" text-anchor="start" font-size="17" fill="#3264ad" font-weight="600">Odin</text>
+<rect x="84" y="209" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="209" width="30.36" height="18" rx="3" fill="#3264ad"/>
+<text x="612" y="225" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">10.12</text>
+<text x="24" y="251" text-anchor="start" font-size="17" fill="#08786e" font-weight="600">Zig</text>
+<rect x="84" y="235" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="235" width="53.34" height="18" rx="3" fill="#08786e"/>
+<text x="612" y="251" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">17.78</text>
+<text x="24" y="290" text-anchor="start" font-size="20" fill="#192e43" font-weight="600">Shared counter</text>
+<text x="24" y="316" text-anchor="start" font-size="17" fill="#3264ad" font-weight="600">Odin</text>
+<rect x="84" y="300" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="300" width="42.84" height="18" rx="3" fill="#3264ad"/>
+<text x="612" y="316" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">14.28</text>
+<text x="24" y="342" text-anchor="start" font-size="17" fill="#08786e" font-weight="600">Zig</text>
+<rect x="84" y="326" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="326" width="25.11" height="18" rx="3" fill="#08786e"/>
+<text x="612" y="342" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">8.37</text>
+<text x="24" y="381" text-anchor="start" font-size="20" fill="#192e43" font-weight="600">Private queues · staggered</text>
+<text x="24" y="407" text-anchor="start" font-size="17" fill="#3264ad" font-weight="600">Odin</text>
+<rect x="84" y="391" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="391" width="381.81" height="18" rx="3" fill="#3264ad"/>
+<text x="612" y="407" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">127.27</text>
+<text x="24" y="433" text-anchor="start" font-size="17" fill="#08786e" font-weight="600">Zig</text>
+<rect x="84" y="417" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="417" width="323.28" height="18" rx="3" fill="#08786e"/>
+<text x="612" y="433" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">107.76</text>
+<text x="24" y="472" text-anchor="start" font-size="20" fill="#192e43" font-weight="600">Private queues · common signal</text>
+<text x="24" y="498" text-anchor="start" font-size="17" fill="#3264ad" font-weight="600">Odin</text>
+<rect x="84" y="482" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="482" width="237.00" height="18" rx="3" fill="#3264ad"/>
+<text x="612" y="498" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">79.00</text>
+<text x="24" y="524" text-anchor="start" font-size="17" fill="#08786e" font-weight="600">Zig</text>
+<rect x="84" y="508" width="450" height="18" rx="4" fill="#dce5ef"/>
+<rect x="84" y="508" width="343.32" height="18" rx="3" fill="#08786e"/>
+<text x="612" y="524" text-anchor="end" font-size="18" fill="#192e43" font-weight="600">114.44</text>
+</svg>

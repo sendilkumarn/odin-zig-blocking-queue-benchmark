@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 306" role="img" aria-labelledby="title desc" font-family="Arial,sans-serif">
+<title id="title">Reading the same four items</title>
+<desc id="desc">Counting consumer lock acquisitions, pop takes four and drain takes one. The gaps show when the lock is free.</desc>
+<style>.cursor {visibility:hidden}
+@media (prefers-reduced-motion:no-preference) {
+.cursor {visibility:visible;animation:scan 8s linear infinite}
+@keyframes scan {
+  0%,5% { transform:translateX(0);opacity:1 }
+  90%,95% { transform:translateX(472px);opacity:1 }
+  99%,100% { transform:translateX(472px);opacity:0 }
+}
+.hold0 { animation:lock0 8s linear infinite }
+@keyframes lock0 {
+  0%,7.68%,23.57%,100% {fill:#3264ad}
+  7.88%,23.37% {fill:#08786e}
+}
+.hold1 { animation:lock1 8s linear infinite }
+@keyframes lock1 {
+  0%,28.93%,44.82%,100% {fill:#3264ad}
+  29.13%,44.62% {fill:#08786e}
+}
+.hold2 { animation:lock2 8s linear infinite }
+@keyframes lock2 {
+  0%,50.18%,66.07%,100% {fill:#3264ad}
+  50.38%,65.87% {fill:#08786e}
+}
+.hold3 { animation:lock3 8s linear infinite }
+@keyframes lock3 {
+  0%,71.43%,87.32%,100% {fill:#3264ad}
+  71.63%,87.12% {fill:#08786e}
+}
+.hold4 { animation:lock4 8s linear infinite }
+@keyframes lock4 {
+  0%,7.68%,87.32%,100% {fill:#3264ad}
+  7.88%,87.12% {fill:#08786e}
+}
+}</style>
+<rect x="0" y="0" width="640" height="306" rx="20" fill="#f3f6fa"/>
+<text x="24" y="38" text-anchor="start" font-size="25" fill="#192e43" font-weight="600">Reading the same four items</text>
+<text x="24" y="70" text-anchor="start" font-size="18" fill="#425770" font-weight="400">Each block is one turn with the lock. Gaps show when it’s free.</text>
+<text x="24" y="127" text-anchor="start" font-size="21" fill="#192e43" font-weight="600">pop()</text>
+<text x="24" y="152" text-anchor="start" font-size="18" fill="#425770" font-weight="400">4 calls</text>
+<rect class="hold0" x="158" y="105" width="86" height="54" rx="10" fill="#3264ad"/>
+<text x="201" y="140" text-anchor="middle" font-size="23" fill="white" font-weight="600">1</text>
+<rect class="hold1" x="276" y="105" width="86" height="54" rx="10" fill="#3264ad"/>
+<text x="319" y="140" text-anchor="middle" font-size="23" fill="white" font-weight="600">2</text>
+<rect class="hold2" x="394" y="105" width="86" height="54" rx="10" fill="#3264ad"/>
+<text x="437" y="140" text-anchor="middle" font-size="23" fill="white" font-weight="600">3</text>
+<rect class="hold3" x="512" y="105" width="86" height="54" rx="10" fill="#3264ad"/>
+<text x="555" y="140" text-anchor="middle" font-size="23" fill="white" font-weight="600">4</text>
+<text x="24" y="221" text-anchor="start" font-size="21" fill="#192e43" font-weight="600">drain()</text>
+<text x="24" y="246" text-anchor="start" font-size="18" fill="#425770" font-weight="400">1 call</text>
+<rect class="hold4" x="158" y="199" width="440" height="54" rx="10" fill="#3264ad"/>
+<text x="201" y="234" text-anchor="middle" font-size="23" fill="white" font-weight="600">1</text>
+<text x="319" y="234" text-anchor="middle" font-size="23" fill="white" font-weight="600">2</text>
+<text x="437" y="234" text-anchor="middle" font-size="23" fill="white" font-weight="600">3</text>
+<text x="555" y="234" text-anchor="middle" font-size="23" fill="white" font-weight="600">4</text>
+<g class="cursor"><path d="M142 90V266" stroke="#a94b12" stroke-width="3"/><circle cx="142" cy="90" r="5" fill="#a94b12"/></g>
+<text x="378" y="290" text-anchor="middle" font-size="18" fill="#425770" font-weight="600">Illustrative timeline →</text>
+</svg>

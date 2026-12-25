@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 462" role="img" aria-labelledby="title desc" font-family="Arial,sans-serif">
+<title id="title">When does the timer start?</title>
+<desc id="desc">With a staggered start the timer includes thread creation. With a gate, all producers are ready before timing begins.</desc>
+<style>.cursor {visibility:hidden}
+@media (prefers-reduced-motion:no-preference) {
+.cursor {visibility:visible;animation:scan 8s linear infinite}
+@keyframes scan {
+  0%,5% { transform:translateX(0);opacity:1 }
+  90%,95% { transform:translateX(468px);opacity:1 }
+  99%,100% { transform:translateX(468px);opacity:0 }
+}
+}</style>
+<rect x="0" y="0" width="640" height="462" rx="20" fill="#f3f6fa"/>
+<text x="24" y="38" text-anchor="start" font-size="25" fill="#192e43" font-weight="600">When does the timer start?</text>
+<text x="24" y="70" text-anchor="start" font-size="17" fill="#425770" font-weight="400">Orange shows time spent waiting. Blue shows producers sending items.</text>
+<text x="24" y="104" text-anchor="start" font-size="21" fill="#192e43" font-weight="600">Staggered start</text>
+<text x="152" y="125" text-anchor="start" font-size="16" fill="#08786e" font-weight="600">Timer starts</text>
+<text x="99" y="154" text-anchor="start" font-size="17" fill="#425770" font-weight="600">P1</text>
+<rect x="156" y="139" width="274" height="18" rx="3" fill="#3264ad"/>
+<text x="99" y="180" text-anchor="start" font-size="17" fill="#425770" font-weight="600">P2</text>
+<rect x="204" y="165" width="274" height="18" rx="3" fill="#3264ad"/>
+<text x="99" y="206" text-anchor="start" font-size="17" fill="#425770" font-weight="600">P3</text>
+<rect x="252" y="191" width="274" height="18" rx="3" fill="#3264ad"/>
+<text x="99" y="232" text-anchor="start" font-size="17" fill="#425770" font-weight="600">P4</text>
+<rect x="300" y="217" width="274" height="18" rx="3" fill="#3264ad"/>
+<path d="M142 113v128" stroke="#08786e" stroke-width="3"/>
+<text x="24" y="281" text-anchor="start" font-size="21" fill="#192e43" font-weight="600">Common start signal</text>
+<text x="326" y="302" text-anchor="start" font-size="16" fill="#08786e" font-weight="600">Timer starts</text>
+<text x="99" y="331" text-anchor="start" font-size="17" fill="#425770" font-weight="600">P1</text>
+<rect x="156" y="316" width="160" height="18" rx="3" fill="#a94b12"/>
+<rect x="316" y="316" width="274" height="18" rx="3" fill="#3264ad"/>
+<text x="99" y="357" text-anchor="start" font-size="17" fill="#425770" font-weight="600">P2</text>
+<rect x="204" y="342" width="112" height="18" rx="3" fill="#a94b12"/>
+<rect x="316" y="342" width="274" height="18" rx="3" fill="#3264ad"/>
+<text x="99" y="383" text-anchor="start" font-size="17" fill="#425770" font-weight="600">P3</text>
+<rect x="252" y="368" width="64" height="18" rx="3" fill="#a94b12"/>
+<rect x="316" y="368" width="274" height="18" rx="3" fill="#3264ad"/>
+<text x="99" y="409" text-anchor="start" font-size="17" fill="#425770" font-weight="600">P4</text>
+<rect x="300" y="394" width="16" height="18" rx="3" fill="#a94b12"/>
+<rect x="316" y="394" width="274" height="18" rx="3" fill="#3264ad"/>
+<path d="M316 290v128" stroke="#08786e" stroke-width="3"/>
+<g class="cursor"><path d="M142 134V241M142 310V422" stroke="#a94b12" stroke-width="3"/><circle cx="142" cy="134" r="5" fill="#a94b12"/></g>
+<text x="370" y="447" text-anchor="middle" font-size="17" fill="#425770" font-weight="600">Illustrative timeline →</text>
+</svg>
