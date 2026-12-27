@@ -1,0 +1,207 @@
+/// Stage 04: four single-producer / single-consumer rings, one per producer.
+/// The consumer visits each in turn, so producers never contend with each
+/// other -- only with the consumer, and only over one cursor each.
+///
+/// Each queue keeps the producer's cursor pair (`tail`, `head_cache`) and the
+/// consumer's pair (`head`, `tail_cache`) in their own `CachePadded` blocks, so
+/// the two sides never share a line. That is the layout the Odin and Zig
+/// structs build by hand with `#align(128)` and explicit padding.
+///
+/// `head_cache` and `tail_cache` are each touched by one side only, and in
+/// Odin and Zig they are plain fields. Blood reaches shared state only through
+/// `Atomic`, so they are atomics read and written with `.Relaxed`, which lowers
+/// to the same `ldr`/`str` on arm64. Blood has no `cpu_relax`, so the spin on
+/// a full or empty queue carries no hint to the core.
+///
+/// Timing includes thread creation, as in the Odin and Zig versions.
+namespace bq.spsc_fanin
+
+priv const CAPACITY: u64 = 1024
+priv const MASK: u64 = CAPACITY - 1
+priv const ITEMS_PER_PRODUCER: u64 = 250_000
+priv const TOTAL_ITEMS: u64 = 4u64 * ITEMS_PER_PRODUCER
+priv const BATCH_SIZE: u64 = 64
+
+priv struct ProducerSide {
+    tail: std.sync.Atomic<u64>,
+    head_cache: std.sync.Atomic<u64>,
+}
+
+priv struct ConsumerSide {
+    head: std.sync.Atomic<u64>,
+    tail_cache: std.sync.Atomic<u64>,
+}
+
+priv struct Spsc {
+    prod: std.sync.CachePadded<ProducerSide>,
+    cons: std.sync.CachePadded<ConsumerSide>,
+    buf: Vec<std.sync.Atomic<u64>>,
+}
+
+pub fn new_spsc() -> Spsc {
+    let buf: Vec<std.sync.Atomic<u64>> = Vec.with_capacity<std.sync.Atomic<u64>>(CAPACITY)
+    loop (i: u64 = 0) {
+        if i >= CAPACITY { break () }
+        buf.push(std.sync.Atomic.new(0u64))
+        continue(i + 1)
+    }
+    Spsc {
+        prod: std.sync.CachePadded.new(ProducerSide {
+            tail: std.sync.Atomic.new(0u64),
+            head_cache: std.sync.Atomic.new(0u64),
+        }),
+        cons: std.sync.CachePadded.new(ConsumerSide {
+            head: std.sync.Atomic.new(0u64),
+            tail_cache: std.sync.Atomic.new(0u64),
+        }),
+        buf: buf,
+    }
+}
+
+pub fn spsc_push(q: Spsc, item: u64) {
+    let tail = q.prod.value.tail.load(.Relaxed)
+    while tail - q.prod.value.head_cache.load(.Relaxed) >= CAPACITY {
+        q.prod.value.head_cache.store(q.cons.value.head.load(.Acquire), .Relaxed)
+    }
+    let buf: [std.sync.Atomic<u64>] = q.buf.view_of()
+    buf[tail & MASK].store(item, .Relaxed)
+    q.prod.value.tail.store(tail + 1u64, .Release)
+}
+
+pub fn spsc_pop(q: Spsc) -> Option<u64> {
+    let head = q.cons.value.head.load(.Relaxed)
+    if head == q.cons.value.tail_cache.load(.Relaxed) {
+        q.cons.value.tail_cache.store(q.prod.value.tail.load(.Acquire), .Relaxed)
+        if head == q.cons.value.tail_cache.load(.Relaxed) {
+            return .None
+        }
+    }
+    let buf: [std.sync.Atomic<u64>] = q.buf.view_of()
+    let item = buf[head & MASK].load(.Relaxed)
+    q.cons.value.head.store(head + 1u64, .Release)
+    .Some(item)
+}
+
+pub fn spsc_drain(q: Spsc, mut out: Vec<u64>) -> u64 {
+    out.clear()
+    let head = q.cons.value.head.load(.Relaxed)
+    if head == q.cons.value.tail_cache.load(.Relaxed) {
+        q.cons.value.tail_cache.store(q.prod.value.tail.load(.Acquire), .Relaxed)
+        if head == q.cons.value.tail_cache.load(.Relaxed) {
+            return 0u64
+        }
+    }
+    let avail = q.cons.value.tail_cache.load(.Relaxed) - head
+    let n = std.num.min(avail, BATCH_SIZE)
+    let buf: [std.sync.Atomic<u64>] = q.buf.view_of()
+    loop (i: u64 = 0) {
+        if i >= n { break () }
+        out.push(buf[(head + i) & MASK].load(.Relaxed))
+        continue(i + 1)
+    }
+    q.cons.value.head.store(head + n, .Release)
+    n
+}
+
+pub fn producer(q: Spsc) {
+    loop (i: u64 = 0) {
+        if i >= ITEMS_PER_PRODUCER { break () }
+        spsc_push(q, i)
+        continue(i + 1)
+    }
+}
+
+priv fn bench_pop() -> str needs { std.tasks.Tasks } {
+    let q0 = new_spsc()
+    let q1 = new_spsc()
+    let q2 = new_spsc()
+    let q3 = new_spsc()
+    let checksum: u64 = 0
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { producer(q0) }
+        let p1 = fork { producer(q1) }
+        let p2 = fork { producer(q2) }
+        let p3 = fork { producer(q3) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            let got: u64 = 0
+            if spsc_pop(q0) is .Some(v) { checksum += v; got += 1u64 }
+            if spsc_pop(q1) is .Some(v) { checksum += v; got += 1u64 }
+            if spsc_pop(q2) is .Some(v) { checksum += v; got += 1u64 }
+            if spsc_pop(q3) is .Some(v) { checksum += v; got += 1u64 }
+            continue(consumed + got)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    bq.bench.line("[4x SPSC]", "pop()", std.perf.now_ns() - start, checksum)
+}
+
+priv fn bench_drain() -> str needs { std.tasks.Tasks } {
+    let q0 = new_spsc()
+    let q1 = new_spsc()
+    let q2 = new_spsc()
+    let q3 = new_spsc()
+    let checksum: u64 = 0
+    let batch: Vec<u64> = Vec.with_capacity<u64>(BATCH_SIZE)
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { producer(q0) }
+        let p1 = fork { producer(q1) }
+        let p2 = fork { producer(q2) }
+        let p3 = fork { producer(q3) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            let got: u64 = 0
+            got += drain_one(q0, mut batch, mut checksum)
+            got += drain_one(q1, mut batch, mut checksum)
+            got += drain_one(q2, mut batch, mut checksum)
+            got += drain_one(q3, mut batch, mut checksum)
+            continue(consumed + got)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    bq.bench.line("[4x SPSC]", "drain()", std.perf.now_ns() - start, checksum)
+}
+
+priv fn drain_one(q: Spsc, mut batch: Vec<u64>, mut checksum: u64) -> u64 {
+    let n = spsc_drain(q, mut batch)
+    for item in batch {
+        checksum += item
+    }
+    n
+}
+
+pub fn run(key: str) -> Option<str> needs { std.tasks.Tasks } {
+    if key == "pop" { return .Some(bench_pop()) }
+    if key == "drain" { return .Some(bench_drain()) }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks } {
+        if args.len() > 0u64 {
+            let key = args[0]
+            if key == "--list" {
+                std.sys.Stdio.write_out("pop\ndrain\n")?
+                return 0u8
+            }
+            if run(key) is .Some(line) {
+                std.sys.Stdio.write_out(line)?
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("unknown measurement: ${key}")
+            return 2u8
+        }
+        std.sys.Stdio.write_out(run("pop") ?? "")?
+        std.sys.Stdio.write_out(run("drain") ?? "")?
+        0u8
+    }
+}

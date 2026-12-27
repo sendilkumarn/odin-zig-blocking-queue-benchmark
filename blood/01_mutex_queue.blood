@@ -1,0 +1,179 @@
+/// Stage 01: a mutex-protected ring buffer where producers block when it is full.
+///
+/// Blood has no condition variable, so the "wait until not full" step uses a
+/// counting `Semaphore` holding one permit per free slot: `acquire` parks the
+/// producer exactly as `cond_wait` does in the Odin and Zig versions, without
+/// the lost-wakeup window a `WaitFlag` retry loop would have.
+namespace bq.mutex_queue
+
+priv const CAPACITY: u64 = 1024
+priv const PRODUCERS: u64 = 4
+priv const ITEMS_PER_PRODUCER: u64 = 250_000
+priv const TOTAL_ITEMS: u64 = PRODUCERS * ITEMS_PER_PRODUCER
+priv const BATCH_SIZE: u64 = 64
+
+priv struct Ring {
+    buf: Vec<u64>,
+    head: u64,
+    tail: u64,
+    count: u64,
+    mask: u64,
+}
+
+priv fn ring_new(capacity: u64) -> Ring {
+    Ring {
+        buf: Vec.filled<u64>(capacity, 0u64),
+        head: 0,
+        tail: 0,
+        count: 0,
+        mask: capacity - 1,
+    }
+}
+
+priv fn push(q: view std.sync.Mutex<Ring>, free_slots: view std.sync.Semaphore, item: u64) {
+    free_slots.acquire(1u64)
+    q.with { mut r =>
+        r.buf[r.tail] = item
+        r.tail = (r.tail + 1) & r.mask
+        r.count += 1
+    }
+}
+
+priv fn pop(q: view std.sync.Mutex<Ring>, free_slots: view std.sync.Semaphore) -> Option<u64> {
+    let got = q.with { mut r =>
+        if r.count == 0u64 {
+            .None
+        } else {
+            let item = r.buf[r.head]
+            r.head = (r.head + 1) & r.mask
+            r.count -= 1
+            .Some(item)
+        }
+    }
+    if got is .Some(_) {
+        free_slots.release(1u64)
+    }
+    got
+}
+
+priv fn drain(q: view std.sync.Mutex<Ring>, free_slots: view std.sync.Semaphore, mut out: Vec<u64>) -> u64 {
+    out.clear()
+    let n = q.with { mut r =>
+        let take = std.num.min(r.count, BATCH_SIZE)
+        loop (i: u64 = 0) {
+            if i >= take { break () }
+            out.push(r.buf[r.head])
+            r.head = (r.head + 1) & r.mask
+            continue(i + 1)
+        }
+        r.count -= take
+        take
+    }
+    if n > 0u64 {
+        free_slots.release(n)
+    }
+    n
+}
+
+priv fn producer(q: view std.sync.Mutex<Ring>, free_slots: view std.sync.Semaphore) {
+    loop (i: u64 = 0) {
+        if i >= ITEMS_PER_PRODUCER { break () }
+        push(q, free_slots, i)
+        continue(i + 1)
+    }
+}
+
+pub fn run_pop_bench() -> str needs { std.tasks.Tasks } {
+    let q = std.sync.Mutex.new(ring_new(CAPACITY))
+    let free_slots = std.sync.Semaphore.new(CAPACITY)
+    let checksum: u64 = 0
+    let empty_polls: u64 = 0
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { producer(q, free_slots) }
+        let p1 = fork { producer(q, free_slots) }
+        let p2 = fork { producer(q, free_slots) }
+        let p3 = fork { producer(q, free_slots) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            if pop(q, free_slots) is .Some(v) {
+                checksum += v
+                continue(consumed + 1)
+            } else {
+                empty_polls += 1
+                continue(consumed)
+            }
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    let _ = std.sync.Mutex.into_inner(move q)
+    let elapsed = std.perf.now_ns() - start
+    let out = bq.bench.line("[Mutex Queue]", "pop()", elapsed, checksum)
+    out.push("    diag: consumer found the queue empty ")
+    std.text.push_u64(mut out, empty_polls)
+    out.push(" times in ")
+    std.text.push_u64(mut out, TOTAL_ITEMS)
+    out.push(" pops\n")
+    out
+}
+
+pub fn run_drain_bench() -> str needs { std.tasks.Tasks } {
+    let q = std.sync.Mutex.new(ring_new(CAPACITY))
+    let free_slots = std.sync.Semaphore.new(CAPACITY)
+    let checksum: u64 = 0
+    let batch: Vec<u64> = Vec.with_capacity<u64>(BATCH_SIZE)
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { producer(q, free_slots) }
+        let p1 = fork { producer(q, free_slots) }
+        let p2 = fork { producer(q, free_slots) }
+        let p3 = fork { producer(q, free_slots) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            let n = drain(q, free_slots, mut batch)
+            if n == 0u64 {
+                continue(consumed)
+            }
+            for item in batch {
+                checksum += item
+            }
+            continue(consumed + n)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    let _ = std.sync.Mutex.into_inner(move q)
+    let elapsed = std.perf.now_ns() - start
+    bq.bench.line("[Mutex Queue]", "drain()", elapsed, checksum)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks } {
+        if args.len() > 0u64 {
+            let key = args[0]
+            if key == "--list" {
+                std.sys.Stdio.write_out("pop\ndrain\n")?
+                return 0u8
+            }
+            if key == "pop" {
+                std.sys.Stdio.write_out(run_pop_bench())?
+                return 0u8
+            }
+            if key == "drain" {
+                std.sys.Stdio.write_out(run_drain_bench())?
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("unknown measurement: ${key}")
+            return 2u8
+        }
+        std.sys.Stdio.write_out(run_pop_bench())?
+        std.sys.Stdio.write_out(run_drain_bench())?
+        0u8
+    }
+}

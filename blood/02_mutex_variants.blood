@@ -1,0 +1,391 @@
+/// Stage 02: producers release the lock and retry when the ring is full.
+///
+/// Two differences from the Odin and Zig versions are forced by the language:
+///
+///  1. Blood lets forked tasks reach shared state only through `Mutex` or
+///     `Atomic`, so the ring guarded by a hand-rolled spinlock stores its slots
+///     and cursors as `Atomic<u64>`. Inside the critical section every access
+///     uses `.Relaxed`, which on arm64 lowers to the same `ldr`/`str` as the
+///     plain loads and stores Odin and Zig emit there.
+///  2. Blood has no `cpu_relax`/`pause` intrinsic, so the retry loops spin
+///     without a hint to the core.
+///
+/// `std.sync.Mutex<T>` owns its payload and is only reachable through
+/// `m.with { .. }`, so it cannot implement the `acquire`/`release` `Lock` trait
+/// the spinlocks share; it gets its own pair of benchmark bodies.
+namespace bq.mutex_variants
+
+priv const CAPACITY: u64 = 1024
+priv const MASK: u64 = CAPACITY - 1
+priv const PRODUCERS: u64 = 4
+priv const ITEMS_PER_PRODUCER: u64 = 250_000
+priv const TOTAL_ITEMS: u64 = PRODUCERS * ITEMS_PER_PRODUCER
+priv const BATCH_SIZE: u64 = 64
+
+// --- locks ---------------------------------------------------------------
+
+pub trait Lock {
+    fn acquire(l: Self)
+    fn release(l: Self)
+}
+
+/// Matches Zig's `AtomicMutex` and Odin's `Custom_Atomic_Mutex`.
+priv struct AtomicLock {
+    locked: std.sync.Atomic<bool>,
+}
+
+impl Lock for AtomicLock {
+    fn acquire(l: AtomicLock) {
+        while l.locked.swap(true, .Acquire) {
+            while l.locked.load(.Relaxed) {}
+        }
+    }
+    fn release(l: AtomicLock) {
+        l.locked.store(false, .Release)
+    }
+}
+
+/// Matches Zig's `TicketMutex` and Odin's `Custom_Ticket_Mutex`.
+priv struct TicketLock {
+    next: std.sync.Atomic<u64>,
+    serving: std.sync.Atomic<u64>,
+}
+
+impl Lock for TicketLock {
+    fn acquire(l: TicketLock) {
+        let ticket = l.next.fetch_add(1u64, .Relaxed)
+        while l.serving.load(.Acquire) != ticket {}
+    }
+    fn release(l: TicketLock) {
+        l.serving.store(l.serving.load(.Relaxed) + 1u64, .Release)
+    }
+}
+
+// --- ring guarded by an external spinlock --------------------------------
+
+/// The ring itself is not generic: projecting an `Atomic` field through a view
+/// of a generic struct is not something the lowerer accepts, and keeping the
+/// storage concrete also means only the lock handling is monomorphised.
+priv struct SpinRing {
+    buf: Vec<std.sync.Atomic<u64>>,
+    head: std.sync.Atomic<u64>,
+    tail: std.sync.Atomic<u64>,
+    count: std.sync.Atomic<u64>,
+}
+
+priv struct SpinQueue<L: Lock> {
+    ring: SpinRing,
+    lock: L,
+}
+
+priv fn new_ring() -> SpinRing {
+    let buf: Vec<std.sync.Atomic<u64>> = Vec.with_capacity<std.sync.Atomic<u64>>(CAPACITY)
+    loop (i: u64 = 0) {
+        if i >= CAPACITY { break () }
+        buf.push(std.sync.Atomic.new(0u64))
+        continue(i + 1)
+    }
+    SpinRing {
+        buf: buf,
+        head: std.sync.Atomic.new(0u64),
+        tail: std.sync.Atomic.new(0u64),
+        count: std.sync.Atomic.new(0u64),
+    }
+}
+
+// The three helpers below all run with the lock held.
+
+priv fn ring_push_locked(r: SpinRing, item: u64) -> bool {
+    let count = r.count.load(.Relaxed)
+    if count >= CAPACITY { return false }
+    let tail = r.tail.load(.Relaxed)
+    let buf: [std.sync.Atomic<u64>] = r.buf.view_of()
+    buf[tail].store(item, .Relaxed)
+    r.tail.store((tail + 1u64) & MASK, .Relaxed)
+    r.count.store(count + 1u64, .Relaxed)
+    true
+}
+
+priv fn ring_pop_locked(r: SpinRing) -> Option<u64> {
+    let count = r.count.load(.Relaxed)
+    if count == 0u64 { return .None }
+    let head = r.head.load(.Relaxed)
+    let buf: [std.sync.Atomic<u64>] = r.buf.view_of()
+    let item = buf[head].load(.Relaxed)
+    r.head.store((head + 1u64) & MASK, .Relaxed)
+    r.count.store(count - 1u64, .Relaxed)
+    .Some(item)
+}
+
+priv fn ring_drain_locked(r: SpinRing, mut out: Vec<u64>) -> u64 {
+    let count = r.count.load(.Relaxed)
+    let n = std.num.min(count, BATCH_SIZE)
+    let head = r.head.load(.Relaxed)
+    let buf: [std.sync.Atomic<u64>] = r.buf.view_of()
+    loop (i: u64 = 0) {
+        if i >= n { break () }
+        out.push(buf[(head + i) & MASK].load(.Relaxed))
+        continue(i + 1)
+    }
+    r.head.store((head + n) & MASK, .Relaxed)
+    r.count.store(count - n, .Relaxed)
+    n
+}
+
+priv fn spin_push<L: Lock>(q: SpinQueue<L>, item: u64) {
+    while true {
+        L.acquire(q.lock)
+        let stored = ring_push_locked(q.ring, item)
+        L.release(q.lock)
+        if stored { return }
+    }
+}
+
+priv fn spin_pop<L: Lock>(q: SpinQueue<L>) -> Option<u64> {
+    L.acquire(q.lock)
+    let got = ring_pop_locked(q.ring)
+    L.release(q.lock)
+    got
+}
+
+priv fn spin_drain<L: Lock>(q: SpinQueue<L>, mut out: Vec<u64>) -> u64 {
+    out.clear()
+    L.acquire(q.lock)
+    let n = ring_drain_locked(q.ring, mut out)
+    L.release(q.lock)
+    n
+}
+
+priv fn spin_producer<L: Lock>(q: SpinQueue<L>) {
+    loop (i: u64 = 0) {
+        if i >= ITEMS_PER_PRODUCER { break () }
+        spin_push(q, i)
+        continue(i + 1)
+    }
+}
+
+priv fn bench_spin_pop<L: Lock>(q: SpinQueue<L>, label: str) -> str needs { std.tasks.Tasks } {
+    let checksum: u64 = 0
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { spin_producer(q) }
+        let p1 = fork { spin_producer(q) }
+        let p2 = fork { spin_producer(q) }
+        let p3 = fork { spin_producer(q) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            if spin_pop(q) is .Some(v) {
+                checksum += v
+                continue(consumed + 1u64)
+            }
+            continue(consumed)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    bq.bench.line(label, "pop()", std.perf.now_ns() - start, checksum)
+}
+
+priv fn bench_spin_drain<L: Lock>(q: SpinQueue<L>, label: str) -> str needs { std.tasks.Tasks } {
+    let checksum: u64 = 0
+    let batch: Vec<u64> = Vec.with_capacity<u64>(BATCH_SIZE)
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { spin_producer(q) }
+        let p1 = fork { spin_producer(q) }
+        let p2 = fork { spin_producer(q) }
+        let p3 = fork { spin_producer(q) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            let n = spin_drain(q, mut batch)
+            if n == 0u64 {
+                continue(consumed)
+            }
+            for item in batch {
+                checksum += item
+            }
+            continue(consumed + n)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    bq.bench.line(label, "drain()", std.perf.now_ns() - start, checksum)
+}
+
+// --- ring inside std.sync.Mutex ------------------------------------------
+
+priv struct Ring {
+    buf: Vec<u64>,
+    head: u64,
+    tail: u64,
+    count: u64,
+}
+
+priv fn ring_new() -> Ring {
+    Ring { buf: Vec.filled<u64>(CAPACITY, 0u64), head: 0, tail: 0, count: 0 }
+}
+
+priv fn mutex_push(q: view std.sync.Mutex<Ring>, item: u64) {
+    while true {
+        let stored = q.with { mut r =>
+            if r.count < CAPACITY {
+                r.buf[r.tail] = item
+                r.tail = (r.tail + 1u64) & MASK
+                r.count += 1u64
+                true
+            } else {
+                false
+            }
+        }
+        if stored { return }
+    }
+}
+
+priv fn mutex_pop(q: view std.sync.Mutex<Ring>) -> Option<u64> {
+    q.with { mut r =>
+        if r.count == 0u64 {
+            .None
+        } else {
+            let item = r.buf[r.head]
+            r.head = (r.head + 1u64) & MASK
+            r.count -= 1u64
+            .Some(item)
+        }
+    }
+}
+
+priv fn mutex_drain(q: view std.sync.Mutex<Ring>, mut out: Vec<u64>) -> u64 {
+    out.clear()
+    q.with { mut r =>
+        let n = std.num.min(r.count, BATCH_SIZE)
+        loop (i: u64 = 0) {
+            if i >= n { break () }
+            out.push(r.buf[r.head])
+            r.head = (r.head + 1u64) & MASK
+            continue(i + 1)
+        }
+        r.count -= n
+        n
+    }
+}
+
+priv fn mutex_producer(q: view std.sync.Mutex<Ring>) {
+    loop (i: u64 = 0) {
+        if i >= ITEMS_PER_PRODUCER { break () }
+        mutex_push(q, i)
+        continue(i + 1)
+    }
+}
+
+priv fn bench_mutex_pop() -> str needs { std.tasks.Tasks } {
+    let q = std.sync.Mutex.new(ring_new())
+    let checksum: u64 = 0
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { mutex_producer(q) }
+        let p1 = fork { mutex_producer(q) }
+        let p2 = fork { mutex_producer(q) }
+        let p3 = fork { mutex_producer(q) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            if mutex_pop(q) is .Some(v) {
+                checksum += v
+                continue(consumed + 1u64)
+            }
+            continue(consumed)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    let elapsed = std.perf.now_ns() - start
+    let _ = std.sync.Mutex.into_inner(move q)
+    bq.bench.line("std Mutex", "pop()", elapsed, checksum)
+}
+
+priv fn bench_mutex_drain() -> str needs { std.tasks.Tasks } {
+    let q = std.sync.Mutex.new(ring_new())
+    let checksum: u64 = 0
+    let batch: Vec<u64> = Vec.with_capacity<u64>(BATCH_SIZE)
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { mutex_producer(q) }
+        let p1 = fork { mutex_producer(q) }
+        let p2 = fork { mutex_producer(q) }
+        let p3 = fork { mutex_producer(q) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            let n = mutex_drain(q, mut batch)
+            if n == 0u64 {
+                continue(consumed)
+            }
+            for item in batch {
+                checksum += item
+            }
+            continue(consumed + n)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    let elapsed = std.perf.now_ns() - start
+    let _ = std.sync.Mutex.into_inner(move q)
+    bq.bench.line("std Mutex", "drain()", elapsed, checksum)
+}
+
+// --- entry ---------------------------------------------------------------
+
+priv fn new_atomic_queue() -> SpinQueue<AtomicLock> {
+    SpinQueue { ring: new_ring(), lock: AtomicLock { locked: std.sync.Atomic.new(false) } }
+}
+
+priv fn new_ticket_queue() -> SpinQueue<TicketLock> {
+    SpinQueue {
+        ring: new_ring(),
+        lock: TicketLock { next: std.sync.Atomic.new(0u64), serving: std.sync.Atomic.new(0u64) },
+    }
+}
+
+pub fn run(key: str) -> Option<str> needs { std.tasks.Tasks } {
+    if key == "std-mutex/pop" { return .Some(bench_mutex_pop()) }
+    if key == "std-mutex/drain" { return .Some(bench_mutex_drain()) }
+    if key == "atomic/pop" { return .Some(bench_spin_pop(new_atomic_queue(), "AtomicMutex")) }
+    if key == "atomic/drain" { return .Some(bench_spin_drain(new_atomic_queue(), "AtomicMutex")) }
+    if key == "ticket/pop" { return .Some(bench_spin_pop(new_ticket_queue(), "TicketMutex")) }
+    if key == "ticket/drain" { return .Some(bench_spin_drain(new_ticket_queue(), "TicketMutex")) }
+    .None
+}
+
+priv const MEASUREMENTS: str = "std-mutex/pop\natomic/pop\nticket/pop\nstd-mutex/drain\natomic/drain\nticket/drain\n"
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks } {
+        if args.len() > 0u64 {
+            let key = args[0]
+            if key == "--list" {
+                std.sys.Stdio.write_out(MEASUREMENTS)?
+                return 0u8
+            }
+            if run(key) is .Some(line) {
+                std.sys.Stdio.write_out(line)?
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("unknown measurement: ${key}")
+            return 2u8
+        }
+        for key in MEASUREMENTS.lines() {
+            if key.is_empty() { continue }
+            if run(key) is .Some(line) {
+                std.sys.Stdio.write_out(line)?
+            }
+        }
+        0u8
+    }
+}

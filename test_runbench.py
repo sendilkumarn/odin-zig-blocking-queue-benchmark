@@ -36,5 +36,33 @@ class ChecksumTests(unittest.TestCase):
         run.assert_called_once()
 
 
+class DiscoveryTests(unittest.TestCase):
+    def test_finds_all_three_languages(self):
+        targets = runbench.discover()
+        langs = {t.lang for t in targets}
+        self.assertEqual(langs, {"odin", "zig", "blood"})
+
+    def test_blood_helper_module_is_not_a_target(self):
+        names = {t.source.name for t in runbench.discover() if t.lang == "blood"}
+        self.assertNotIn("bench.blood", names)
+        self.assertIn("01_mutex_queue.blood", names)
+
+
+class BloodBuildTests(unittest.TestCase):
+    """The entry symbol is derived from the file name, so pin that mapping."""
+
+    @patch("runbench.blood_exe", return_value="/fake/blood")
+    @patch("runbench.subprocess.run")
+    def test_entry_symbol_and_cwd(self, run, _exe):
+        run.return_value = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        target = runbench.Target("05", "blood", runbench.BLOOD_PKG / "05_spsc_fanin_barrier.blood")
+        runbench.build([target])
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:3], ["/fake/blood", "build", "bq.spsc_fanin_barrier.main"])
+        self.assertEqual(cmd[-2], "-o")
+        self.assertTrue(cmd[-1].endswith("05_spsc_fanin_barrier_blood"))
+        self.assertEqual(run.call_args.kwargs["cwd"], runbench.BLOOD_PKG)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,262 @@
+/// Stage 03: the bounded Vyukov MPSC ring. Producers compete for one shared
+/// enqueue cursor; each cell carries a sequence number that publishes its data.
+///
+/// `CachePadded<T>` is `@align(128)`, so a padded cell is 128 bytes and a packed
+/// cell is 16 -- the same two layouts the Odin and Zig versions use. Two slots
+/// 128 bytes apart always fall on different 128-byte lines, so the padded
+/// variant cannot false-share between neighbours whatever the buffer's base.
+///
+/// `cell.data` is an `Atomic<u64>` written with `.Relaxed` rather than a plain
+/// field, because Blood reaches shared state only through `Atomic` or `Mutex`;
+/// on arm64 a relaxed atomic load and store lower to the same `ldr`/`str`.
+/// Blood has no `cpu_relax`, so the "queue full" and "lost the race" paths in
+/// `push` are one branch here instead of two.
+namespace bq.lockfree_mpsc
+
+priv const CAPACITY: u64 = 1024
+priv const MASK: u64 = CAPACITY - 1
+priv const PRODUCERS: u64 = 4
+priv const ITEMS_PER_PRODUCER: u64 = 250_000
+priv const TOTAL_ITEMS: u64 = PRODUCERS * ITEMS_PER_PRODUCER
+priv const BATCH_SIZE: u64 = 64
+
+priv struct Cell {
+    seq: std.sync.Atomic<u64>,
+    data: std.sync.Atomic<u64>,
+}
+
+/// Lets one copy of the algorithm serve both layouts; the bound is
+/// monomorphised, so neither variant pays for the indirection. The methods
+/// return plain values instead of a `view Cell`, because handing a view of a
+/// non-`Copy` field back out of a function is not something the lowerer takes.
+/// Only the four orderings the algorithm actually uses are exposed.
+pub trait Cells {
+    fn seq_acquire(c: Self, i: u64) -> u64
+    fn seq_release(c: Self, i: u64, v: u64)
+    fn data_relaxed(c: Self, i: u64) -> u64
+    fn set_data_relaxed(c: Self, i: u64, v: u64)
+}
+
+priv struct Padded {
+    cells: Vec<std.sync.CachePadded<Cell>>,
+}
+
+priv struct Packed {
+    cells: Vec<Cell>,
+}
+
+impl Cells for Padded {
+    fn seq_acquire(c: Padded, i: u64) -> u64 {
+        let cs: [std.sync.CachePadded<Cell>] = c.cells.view_of()
+        cs[i].value.seq.load(.Acquire)
+    }
+    fn seq_release(c: Padded, i: u64, v: u64) {
+        let cs: [std.sync.CachePadded<Cell>] = c.cells.view_of()
+        cs[i].value.seq.store(v, .Release)
+    }
+    fn data_relaxed(c: Padded, i: u64) -> u64 {
+        let cs: [std.sync.CachePadded<Cell>] = c.cells.view_of()
+        cs[i].value.data.load(.Relaxed)
+    }
+    fn set_data_relaxed(c: Padded, i: u64, v: u64) {
+        let cs: [std.sync.CachePadded<Cell>] = c.cells.view_of()
+        cs[i].value.data.store(v, .Relaxed)
+    }
+}
+
+impl Cells for Packed {
+    fn seq_acquire(c: Packed, i: u64) -> u64 {
+        let cs: [Cell] = c.cells.view_of()
+        cs[i].seq.load(.Acquire)
+    }
+    fn seq_release(c: Packed, i: u64, v: u64) {
+        let cs: [Cell] = c.cells.view_of()
+        cs[i].seq.store(v, .Release)
+    }
+    fn data_relaxed(c: Packed, i: u64) -> u64 {
+        let cs: [Cell] = c.cells.view_of()
+        cs[i].data.load(.Relaxed)
+    }
+    fn set_data_relaxed(c: Packed, i: u64, v: u64) {
+        let cs: [Cell] = c.cells.view_of()
+        cs[i].data.store(v, .Relaxed)
+    }
+}
+
+priv fn new_padded() -> Padded {
+    let cells: Vec<std.sync.CachePadded<Cell>> = Vec.with_capacity<std.sync.CachePadded<Cell>>(CAPACITY)
+    loop (i: u64 = 0) {
+        if i >= CAPACITY { break () }
+        cells.push(std.sync.CachePadded.new(Cell {
+            seq: std.sync.Atomic.new(i),
+            data: std.sync.Atomic.new(0u64),
+        }))
+        continue(i + 1)
+    }
+    Padded { cells: cells }
+}
+
+priv fn new_packed() -> Packed {
+    let cells: Vec<Cell> = Vec.with_capacity<Cell>(CAPACITY)
+    loop (i: u64 = 0) {
+        if i >= CAPACITY { break () }
+        cells.push(Cell { seq: std.sync.Atomic.new(i), data: std.sync.Atomic.new(0u64) })
+        continue(i + 1)
+    }
+    Packed { cells: cells }
+}
+
+/// The two cursors sit on their own cache lines, as in the Odin and Zig structs.
+priv struct Cursors {
+    enqueue_pos: std.sync.CachePadded<std.sync.Atomic<u64>>,
+    dequeue_pos: std.sync.CachePadded<std.sync.Atomic<u64>>,
+}
+
+priv fn new_cursors() -> Cursors {
+    Cursors {
+        enqueue_pos: std.sync.CachePadded.new(std.sync.Atomic.new(0u64)),
+        dequeue_pos: std.sync.CachePadded.new(std.sync.Atomic.new(0u64)),
+    }
+}
+
+priv fn push<C: Cells>(cells: C, cur: Cursors, item: u64) {
+    loop (pos: u64 = cur.enqueue_pos.value.load(.Relaxed)) {
+        let idx = pos & MASK
+        let seq = C.seq_acquire(cells, idx)
+        if seq == pos {
+            let (observed, won) = cur.enqueue_pos.value.compare_exchange(pos, pos + 1u64, .Relaxed, .Relaxed)
+            if won {
+                C.set_data_relaxed(cells, idx, item)
+                C.seq_release(cells, idx, pos + 1u64)
+                break ()
+            }
+            continue(observed)
+        }
+        // Either the queue is full (seq < pos) or another producer took this
+        // slot first (seq > pos). Both reload the cursor and try again.
+        continue(cur.enqueue_pos.value.load(.Relaxed))
+    }
+}
+
+priv fn pop<C: Cells>(cells: C, cur: Cursors) -> Option<u64> {
+    let pos = cur.dequeue_pos.value.load(.Relaxed)
+    let idx = pos & MASK
+    if C.seq_acquire(cells, idx) < pos + 1u64 {
+        return .None
+    }
+    let item = C.data_relaxed(cells, idx)
+    C.seq_release(cells, idx, pos + CAPACITY)
+    cur.dequeue_pos.value.store(pos + 1u64, .Relaxed)
+    .Some(item)
+}
+
+priv fn drain<C: Cells>(cells: C, cur: Cursors, mut out: Vec<u64>) -> u64 {
+    out.clear()
+    let start_pos = cur.dequeue_pos.value.load(.Relaxed)
+    let taken = loop (pos: u64 = start_pos, n: u64 = 0) {
+        if n >= BATCH_SIZE { break n }
+        let idx = pos & MASK
+        if C.seq_acquire(cells, idx) < pos + 1u64 { break n }
+        out.push(C.data_relaxed(cells, idx))
+        C.seq_release(cells, idx, pos + CAPACITY)
+        continue(pos + 1u64, n + 1u64)
+    }
+    cur.dequeue_pos.value.store(start_pos + taken, .Relaxed)
+    taken
+}
+
+priv fn producer<C: Cells>(cells: C, cur: Cursors) {
+    loop (i: u64 = 0) {
+        if i >= ITEMS_PER_PRODUCER { break () }
+        push(cells, cur, i)
+        continue(i + 1)
+    }
+}
+
+priv fn bench_pop<C: Cells>(cells: C, label: str) -> str needs { std.tasks.Tasks } {
+    let cur = new_cursors()
+    let checksum: u64 = 0
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { producer(cells, cur) }
+        let p1 = fork { producer(cells, cur) }
+        let p2 = fork { producer(cells, cur) }
+        let p3 = fork { producer(cells, cur) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            if pop(cells, cur) is .Some(v) {
+                checksum += v
+                continue(consumed + 1u64)
+            }
+            continue(consumed)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    bq.bench.line(label, "pop()", std.perf.now_ns() - start, checksum)
+}
+
+priv fn bench_drain<C: Cells>(cells: C, label: str) -> str needs { std.tasks.Tasks } {
+    let cur = new_cursors()
+    let checksum: u64 = 0
+    let batch: Vec<u64> = Vec.with_capacity<u64>(BATCH_SIZE)
+    let start = std.perf.now_ns()
+    scope {
+        let p0 = fork { producer(cells, cur) }
+        let p1 = fork { producer(cells, cur) }
+        let p2 = fork { producer(cells, cur) }
+        let p3 = fork { producer(cells, cur) }
+        loop (consumed: u64 = 0) {
+            if consumed >= TOTAL_ITEMS { break () }
+            let n = drain(cells, cur, mut batch)
+            if n == 0u64 { continue(consumed) }
+            for item in batch {
+                checksum += item
+            }
+            continue(consumed + n)
+        }
+        p0.join_ok()
+        p1.join_ok()
+        p2.join_ok()
+        p3.join_ok()
+    }
+    bq.bench.line(label, "drain()", std.perf.now_ns() - start, checksum)
+}
+
+pub fn run(key: str) -> Option<str> needs { std.tasks.Tasks } {
+    if key == "padded/pop" { return .Some(bench_pop(new_padded(), "[LF padded]")) }
+    if key == "padded/drain" { return .Some(bench_drain(new_padded(), "[LF padded]")) }
+    if key == "packed/pop" { return .Some(bench_pop(new_packed(), "[LF packed]")) }
+    if key == "packed/drain" { return .Some(bench_drain(new_packed(), "[LF packed]")) }
+    .None
+}
+
+priv const MEASUREMENTS: str = "padded/pop\npacked/pop\npadded/drain\npacked/drain\n"
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    provide { std.tasks.PoolTasks } {
+        if args.len() > 0u64 {
+            let key = args[0]
+            if key == "--list" {
+                std.sys.Stdio.write_out(MEASUREMENTS)?
+                return 0u8
+            }
+            if run(key) is .Some(line) {
+                std.sys.Stdio.write_out(line)?
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("unknown measurement: ${key}")
+            return 2u8
+        }
+        for key in MEASUREMENTS.lines() {
+            if key.is_empty() { continue }
+            if run(key) is .Some(line) {
+                std.sys.Stdio.write_out(line)?
+            }
+        }
+        0u8
+    }
+}

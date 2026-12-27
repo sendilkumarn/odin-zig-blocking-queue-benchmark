@@ -1,0 +1,27 @@
+/// Shared result formatting, so every stage prints the exact line shape the
+/// driver in `runbench.py` parses:
+///
+///     <label>  <op>() :  <ms> ms | <mops> M ops/s | checksum=<n>
+namespace bq.bench
+
+pub const PRODUCERS: u64 = 4
+pub const ITEMS_PER_PRODUCER: u64 = 250_000
+pub const TOTAL_ITEMS: u64 = 1_000_000
+
+/// `label` is padded to 14 columns and `op` to 8, matching the Odin and Zig output.
+pub fn line(label: str, op: str, elapsed_ns: u64, checksum: u64) -> str {
+    let ms = elapsed_ns.to_f64() / 1_000_000.0
+    let mops = TOTAL_ITEMS.to_f64() / (ms * 1000.0)
+    let out: str = ""
+    std.text.push_pad_end(mut out, label, 14u64, std.text.Char(' '))
+    out.push(" ")
+    std.text.push_pad_end(mut out, op, 8u64, std.text.Char(' '))
+    out.push(": ")
+    std.text.push_pad_start(mut out, std.text.fmt_f64_fixed(ms, 2u64), 8u64, std.text.Char(' '))
+    out.push(" ms | ")
+    std.text.push_pad_start(mut out, std.text.fmt_f64_fixed(mops, 2u64), 6u64, std.text.Char(' '))
+    out.push(" M ops/s | checksum=")
+    std.text.push_u64(mut out, checksum)
+    out.push("\n")
+    out
+}

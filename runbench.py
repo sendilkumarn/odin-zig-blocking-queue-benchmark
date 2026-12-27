@@ -25,9 +25,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import platform
 import random
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -44,6 +46,25 @@ EXPECTED_CHECKSUM = PRODUCERS * ITEMS_PER_PRODUCER * (ITEMS_PER_PRODUCER - 1) //
 
 ODIN_FLAGS = ["-o:speed", "-no-bounds-check"]
 ZIG_FLAGS = ["-O", "ReleaseFast"]
+# `blood build` is a release build by default. Unlike the Odin and Zig builds
+# above it keeps overflow and bounds checks on, which there is no flag to drop.
+BLOOD_FLAGS: list[str] = []
+BLOOD_PKG = ROOT / "blood"
+LANGS = ("odin", "zig", "blood")
+
+
+def blood_exe() -> str:
+    """`blood` installs to ~/.blood/bin, which is often not on PATH."""
+    found = shutil.which("blood")
+    if found:
+        return found
+    fallback = Path(os.path.expanduser("~/.blood/bin/blood"))
+    if fallback.exists():
+        return str(fallback)
+    raise SystemExit(
+        "blood not found: install it, or add ~/.blood/bin to PATH "
+        "(see README). Use --lang to skip it."
+    )
 
 # <label>  <op>() :  <ms> ms | <mops> M ops/s | checksum=<n>
 LINE_RE = re.compile(
@@ -91,18 +112,28 @@ def discover() -> list[Target]:
         targets.append(Target(src.stem.split("_")[0], "odin", src))
     for src in sorted((ROOT / "zig").glob("*.zig")):
         targets.append(Target(src.stem.split("_")[0], "zig", src))
+    # Only the numbered stage files are entry points; bench.blood is a helper.
+    for src in sorted(BLOOD_PKG.glob("*.blood")):
+        if re.match(r"^\d\d_", src.name):
+            targets.append(Target(src.stem.split("_")[0], "blood", src))
     return sorted(targets, key=lambda t: (t.stage, t.lang))
 
 
 def build(targets: list[Target]) -> None:
     BUILD.mkdir(exist_ok=True)
     for t in targets:
+        cwd = BUILD
         if t.lang == "odin":
             cmd = ["odin", "build", str(t.source), "-file", *ODIN_FLAGS, f"-out:{t.binary}"]
-        else:
+        elif t.lang == "zig":
             cmd = ["zig", "build-exe", str(t.source), *ZIG_FLAGS, f"-femit-bin={t.binary}"]
+        else:
+            # Entry symbol: 01_mutex_queue.blood -> bq.mutex_queue.main
+            entry = f"bq.{t.source.stem.split('_', 1)[1]}.main"
+            cmd = [blood_exe(), "build", entry, *BLOOD_FLAGS, "-o", str(t.binary)]
+            cwd = BLOOD_PKG
         print(f"  building {t.name:<12} ", end="", flush=True)
-        proc = subprocess.run(cmd, cwd=BUILD, capture_output=True, text=True)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
         if proc.returncode != 0:
             print("FAILED")
             sys.stderr.write(proc.stdout + proc.stderr)
@@ -210,25 +241,45 @@ def render(series: dict[tuple, Series], runs: int, host: str) -> str:
             f"{mo['median']:>9.2f} {mo['min']:>9.2f} {mo['max']:>9.2f}"
         )
 
-    # Odin vs Zig, where both languages ran the same (stage, variant, op)
+    # Side by side wherever more than one language ran the same
+    # (stage, variant, op).
+    shared, langs = compare_rows(series)
+    if shared:
+        w("")
+        w("Side by side (mean M ops/s; * marks the fastest)")
+        hdr2 = f"{'stage':<6} {'variant':<14} {'op':<6}" + "".join(f"{lg:>12}" for lg in langs)
+        w(hdr2)
+        w("-" * len(hdr2))
+        for k in sorted(shared):
+            stage, label, op = k
+            row = f"{stage:<6} {label:<14} {op + '()':<6}"
+            means = shared[k]
+            best = max(means.values())
+            for lg in langs:
+                if lg in means:
+                    mark = "*" if means[lg] == best else " "
+                    row += f"{means[lg]:>11.2f}{mark}"
+                else:
+                    row += f"{'-':>12}"
+            w(row)
+
+    return "\n".join(lines)
+
+
+def compare_rows(
+    series: dict[tuple, Series],
+) -> tuple[dict[tuple[str, str, str], dict[str, float]], list[str]]:
+    """Mean M ops/s per language for each measurement more than one language ran."""
     pairs: dict[tuple[str, str, str], dict[str, Series]] = {}
     for s in series.values():
         pairs.setdefault(s.key, {})[s.lang] = s
-    both = {k: v for k, v in pairs.items() if {"odin", "zig"} <= v.keys()}
-
-    if both:
-        w("")
-        w("Odin vs Zig (mean M ops/s; ratio > 1 favours Odin)")
-        hdr2 = f"{'stage':<6} {'variant':<14} {'op':<6} {'odin':>10} {'zig':>10} {'ratio':>8}"
-        w(hdr2)
-        w("-" * len(hdr2))
-        for k in sorted(both):
-            o = statistics.fmean(both[k]["odin"].mops)
-            z = statistics.fmean(both[k]["zig"].mops)
-            stage, label, op = k
-            w(f"{stage:<6} {label:<14} {op + '()':<6} {o:>10.2f} {z:>10.2f} {o / z:>8.2f}x")
-
-    return "\n".join(lines)
+    shared = {
+        k: {lg: statistics.fmean(v[lg].mops) for lg in v}
+        for k, v in pairs.items()
+        if len(v) > 1
+    }
+    present = {lg for means in shared.values() for lg in means}
+    return shared, [lg for lg in LANGS if lg in present]
 
 
 def render_markdown(series: dict[tuple, Series], runs: int, host: str) -> str:
@@ -245,20 +296,26 @@ def render_markdown(series: dict[tuple, Series], runs: int, host: str) -> str:
             f"{mo['mean']:.2f} ± {mo['stddev']:.2f} | {mo['median']:.2f} | {mo['min']:.2f} | {mo['max']:.2f} |"
         )
 
-    pairs: dict[tuple[str, str, str], dict[str, Series]] = {}
-    for s in series.values():
-        pairs.setdefault(s.key, {})[s.lang] = s
-    both = {k: v for k, v in pairs.items() if {"odin", "zig"} <= v.keys()}
-    if both:
-        out += ["", "## Odin vs Zig", "",
-                "Mean M ops/s. Ratio > 1 favours Odin.", "",
-                "| Stage | Variant | Op | Odin | Zig | Ratio |",
-                "|---|---|---|---:|---:|---:|"]
-        for k in sorted(both):
-            o = statistics.fmean(both[k]["odin"].mops)
-            z = statistics.fmean(both[k]["zig"].mops)
+    shared, langs = compare_rows(series)
+    if shared:
+        out += ["", "## Side by side", "",
+                "Mean M ops/s, for every measurement more than one language ran. "
+                "**Bold** marks the fastest.", "",
+                "| Stage | Variant | Op | " + " | ".join(langs) + " |",
+                "|---|---|---|" + "---:|" * len(langs)]
+        for k in sorted(shared):
             stage, label, op = k
-            out.append(f"| {stage} | `{label}` | `{op}()` | {o:.2f} | {z:.2f} | {o / z:.2f}x |")
+            means = shared[k]
+            best = max(means.values())
+            cells = []
+            for lg in langs:
+                if lg not in means:
+                    cells.append("–")
+                elif means[lg] == best:
+                    cells.append(f"**{means[lg]:.2f}**")
+                else:
+                    cells.append(f"{means[lg]:.2f}")
+            out.append(f"| {stage} | `{label}` | `{op}()` | " + " | ".join(cells) + " |")
 
     return "\n".join(out) + "\n"
 
@@ -268,7 +325,8 @@ def main() -> int:
     ap.add_argument("-n", "--runs", type=int, default=10, help="measured runs per benchmark (default 10)")
     ap.add_argument("-w", "--warmup", type=int, default=1, help="unmeasured warmup runs (default 1)")
     ap.add_argument("--stage", action="append", help="only this stage prefix, e.g. 04 (repeatable)")
-    ap.add_argument("--lang", choices=["odin", "zig"], help="only this language")
+    ap.add_argument("--lang", action="append", choices=list(LANGS),
+                    help="only this language (repeatable)")
     ap.add_argument("--no-build", action="store_true", help="reuse binaries already in build/")
     ap.add_argument("--seed", type=int, default=1, help="seed for measurement-order shuffling")
     ap.add_argument("-o", "--output", type=Path, help="also write a markdown table here")
@@ -281,7 +339,7 @@ def main() -> int:
     if args.stage:
         targets = [t for t in targets if t.stage in args.stage]
     if args.lang:
-        targets = [t for t in targets if t.lang == args.lang]
+        targets = [t for t in targets if t.lang in args.lang]
     if not targets:
         raise SystemExit("no benchmarks matched")
 
